@@ -1,37 +1,374 @@
+"""
+agents/tools.py
+---------------
+Four LangChain tools exposed to the LangGraph orchestrator:
+
+  query_database   — natural-language → SQL → PostgreSQL
+  detect_anomalies — Isolation Forest scoring for a given engine
+  predict_rul      — Random Forest RUL prediction with risk classification
+  get_system_summary — fleet-wide health snapshot from PostgreSQL
+"""
+
+import os
+import re
+import logging
+from functools import lru_cache
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+from dotenv import load_dotenv
 from langchain_core.tools import tool
-from db.queries import QueryRunner
+from langchain_groq import ChatGroq
+from langchain_core.messages import SystemMessage, HumanMessage
+from sqlalchemy import text
+
+load_dotenv()
+
+log = logging.getLogger(__name__)
+
+PROCESSED_DIR = Path(__file__).resolve().parents[1] / "data" / "processed"
+
+ACTIVE_SENSORS = [
+    "sensor_2",  "sensor_3",  "sensor_4",  "sensor_5",  "sensor_6",
+    "sensor_7",  "sensor_8",  "sensor_9",  "sensor_11", "sensor_12",
+    "sensor_13", "sensor_14", "sensor_15", "sensor_16", "sensor_17",
+    "sensor_20", "sensor_21",
+]
+FEATURE_COLS = ACTIVE_SENSORS  # RF and XGB were trained on these 17 columns
+
+RUL_CRITICAL = 30
+RUL_WARNING  = 60
+
+# ---------------------------------------------------------------------------
+# DB schema string injected into the NL→SQL prompt
+# ---------------------------------------------------------------------------
+_DB_SCHEMA = """
+PostgreSQL database: intelliops
+
+Tables:
+  engines (
+      engine_id  SMALLINT PRIMARY KEY,
+      dataset    VARCHAR(20),       -- e.g. 'FD001'
+      created_at TIMESTAMPTZ
+  )
+
+  sensor_readings (
+      id            BIGSERIAL PRIMARY KEY,
+      engine_id     SMALLINT REFERENCES engines(engine_id),
+      cycle         SMALLINT,        -- operating cycle number
+      op_setting_1  FLOAT,
+      op_setting_2  FLOAT,
+      op_setting_3  FLOAT,
+      sensor_2  .. sensor_21  FLOAT, -- active sensors; 1,10,18,19 excluded (constant)
+      rul           INTEGER,         -- remaining useful life in cycles
+      is_anomaly    BOOLEAN,
+      anomaly_score FLOAT            -- Isolation Forest score; lower = more anomalous
+  )
+
+  anomalies (
+      id            BIGSERIAL PRIMARY KEY,
+      engine_id     SMALLINT REFERENCES engines(engine_id),
+      cycle         SMALLINT,
+      anomaly_score FLOAT,
+      detected_at   TIMESTAMPTZ
+  )
+
+Important notes:
+- Use only SELECT statements.
+- To get the latest cycle per engine: use MAX(cycle) grouped by engine_id.
+- "fleet" means all engines in sensor_readings.
+- Risk levels: rul < 30 = critical, rul < 60 = warning, rul >= 60 = normal.
+"""
+
+# ---------------------------------------------------------------------------
+# Cached model loader — models are loaded once per process
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=4)
+def _load(filename: str):
+    path = PROCESSED_DIR / filename
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Model '{filename}' not found in {PROCESSED_DIR}. "
+            "Run notebook 02_ml_models.ipynb first."
+        )
+    return joblib.load(path)
+
+
+# ---------------------------------------------------------------------------
+# Tool 1 — Natural-language query → SQL → PostgreSQL
+# ---------------------------------------------------------------------------
+
+_NL2SQL_SYSTEM = f"""You are a PostgreSQL expert. Convert the user's natural-language question
+into a single valid SELECT statement using ONLY the schema below.
+Return ONLY the raw SQL — no markdown fences, no explanation.
+
+Schema:
+{_DB_SCHEMA}
+"""
+
+
+def _nl_to_sql(question: str) -> str:
+    """Use Groq to translate a natural-language question into a SQL query."""
+    llm = ChatGroq(
+        model="llama-3.3-70b-versatile",
+        api_key=os.getenv("GROQ_API_KEY"),
+        temperature=0,
+    )
+    response = llm.invoke([
+        SystemMessage(content=_NL2SQL_SYSTEM),
+        HumanMessage(content=question),
+    ])
+    sql = response.content.strip()
+    # Strip any accidental markdown fences the model may still add
+    sql = re.sub(r"^```(?:sql)?|```$", "", sql, flags=re.MULTILINE).strip()
+    return sql
 
 
 @tool
-def query_database(sql: str) -> str:
-    """Execute a read-only SQL query against the operations database and return results."""
-    runner = QueryRunner()
-    return runner.execute_read(sql)
+def query_database(question: str) -> str:
+    """Answer questions about the IntelliOps PostgreSQL database using natural language.
+
+    Converts the question to SQL via an LLM, executes it, and returns the results.
+    Examples:
+      - 'How many engines are in dataset FD001?'
+      - 'List the top 5 engines with the lowest average RUL'
+      - 'How many anomalies were detected today?'
+    """
+    from db.queries import QueryRunner
+
+    try:
+        sql = _nl_to_sql(question)
+        log.info("NL→SQL: %s", sql)
+        runner = QueryRunner()
+        result = runner.execute_read(sql)
+        return f"SQL executed:\n{sql}\n\nResult:\n{result}"
+    except FileNotFoundError as exc:
+        return f"Model error: {exc}"
+    except Exception as exc:
+        return f"Error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 2 — Anomaly detection for a specific engine
+# ---------------------------------------------------------------------------
+
+@tool
+def detect_anomalies(engine_id: int) -> str:
+    """Detect anomalies for a specific engine using the trained Isolation Forest model.
+
+    Loads the latest sensor readings for the given engine_id from PostgreSQL,
+    scores them with the Isolation Forest, and returns per-cycle anomaly status
+    plus a summary.
+
+    Args:
+        engine_id: The integer engine ID to analyse (e.g. 1, 42).
+    """
+    from db.queries import QueryRunner
+    from db.connection import get_engine as get_db_engine
+
+    try:
+        # Fetch all readings for this engine
+        db_engine = get_db_engine()
+        sensor_cols_sql = ", ".join(ACTIVE_SENSORS)
+        with db_engine.connect() as conn:
+            df = pd.read_sql(
+                text(
+                    f"SELECT cycle, {sensor_cols_sql}, rul "
+                    f"FROM sensor_readings "
+                    f"WHERE engine_id = :eid "
+                    f"ORDER BY cycle"
+                ),
+                conn,
+                params={"eid": engine_id},
+            )
+
+        if df.empty:
+            return f"No sensor readings found for engine {engine_id}."
+
+        # Score with Isolation Forest
+        scaler    = _load("feature_scaler.joblib")
+        iso_model = _load("isolation_forest.joblib")
+
+        X_scaled = scaler.transform(df[ACTIVE_SENSORS].values)
+        scores   = iso_model.score_samples(X_scaled)
+        preds    = iso_model.predict(X_scaled)
+        is_anom  = preds == -1
+
+        df["anomaly_score"] = scores
+        df["is_anomaly"]    = is_anom
+
+        # Build summary
+        total        = len(df)
+        n_anomalies  = int(is_anom.sum())
+        latest       = df.iloc[-1]
+        latest_cycle = int(latest["cycle"])
+        latest_score = float(latest["anomaly_score"])
+        latest_flag  = bool(latest["is_anomaly"])
+        latest_rul   = int(latest["rul"]) if pd.notna(latest["rul"]) else "N/A"
+
+        # First anomalous cycle (if any)
+        first_anom_cycle = (
+            int(df.loc[df["is_anomaly"], "cycle"].iloc[0])
+            if n_anomalies > 0 else None
+        )
+
+        lines = [
+            f"Engine {engine_id} — {total} cycles analysed",
+            f"  Anomalies detected : {n_anomalies} ({100*n_anomalies/total:.1f}%)",
+            f"  First anomaly cycle: {first_anom_cycle if first_anom_cycle else 'none'}",
+            f"  Latest cycle       : {latest_cycle}",
+            f"  Latest RUL         : {latest_rul}",
+            f"  Latest score       : {latest_score:.4f}  ({'ANOMALY' if latest_flag else 'normal'})",
+        ]
+        return "\n".join(lines)
+
+    except FileNotFoundError as exc:
+        return f"Model not found: {exc}"
+    except Exception as exc:
+        log.exception("detect_anomalies failed")
+        return f"Error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 3 — RUL prediction for a specific engine
+# ---------------------------------------------------------------------------
+
+def _risk_level(rul: float) -> str:
+    if rul < RUL_CRITICAL:
+        return "CRITICAL"
+    if rul < RUL_WARNING:
+        return "WARNING"
+    return "NORMAL"
 
 
 @tool
-def detect_anomalies(metric_name: str, window_hours: int = 24) -> str:
-    """Detect anomalies in a named metric over the given look-back window (hours)."""
-    from models.anomaly_detector import AnomalyDetector
-    import pandas as pd
+def predict_rul(engine_id: int) -> str:
+    """Predict the Remaining Useful Life (RUL) for a specific engine.
 
-    runner = QueryRunner()
-    df = runner.fetch_metric(metric_name, window_hours)
-    if df.empty:
-        return f"No data found for metric '{metric_name}' in the last {window_hours} hours."
+    Loads the latest sensor readings from PostgreSQL, feeds them into the
+    trained Random Forest model, and returns the predicted RUL with a risk
+    classification (CRITICAL < 30 cycles, WARNING < 60, NORMAL otherwise).
 
-    detector = AnomalyDetector()
-    anomalies = detector.detect(df)
-    count = int(anomalies["anomaly"].sum())
-    return f"Detected {count} anomaly/anomalies in '{metric_name}' over the last {window_hours} hours."
+    Args:
+        engine_id: The integer engine ID to predict for (e.g. 1, 42).
+    """
+    from db.connection import get_engine as get_db_engine
 
+    try:
+        db_engine = get_db_engine()
+        sensor_cols_sql = ", ".join(ACTIVE_SENSORS)
+
+        # Get last 5 cycles so we can show a short trend
+        with db_engine.connect() as conn:
+            df = pd.read_sql(
+                text(
+                    f"SELECT cycle, {sensor_cols_sql}, rul AS actual_rul "
+                    f"FROM sensor_readings "
+                    f"WHERE engine_id = :eid "
+                    f"ORDER BY cycle DESC "
+                    f"LIMIT 5"
+                ),
+                conn,
+                params={"eid": engine_id},
+            )
+
+        if df.empty:
+            return f"No sensor readings found for engine {engine_id}."
+
+        df = df.sort_values("cycle").reset_index(drop=True)
+
+        rf_model = _load("random_forest_rul.joblib")
+        X = df[ACTIVE_SENSORS].values
+        predicted_ruls = rf_model.predict(X).round(1)
+
+        latest        = df.iloc[-1]
+        latest_cycle  = int(latest["cycle"])
+        latest_pred   = float(predicted_ruls[-1])
+        actual_rul    = int(latest["actual_rul"]) if pd.notna(latest["actual_rul"]) else "N/A"
+        risk          = _risk_level(latest_pred)
+
+        # Short trend table (last up to 5 cycles)
+        trend_lines = ["  cycle  | predicted RUL | actual RUL"]
+        trend_lines.append("  -------|---------------|----------")
+        for i, row in df.iterrows():
+            pred = predicted_ruls[i]
+            act  = int(row["actual_rul"]) if pd.notna(row["actual_rul"]) else "N/A"
+            trend_lines.append(f"  {int(row['cycle']):5d}  |     {pred:6.1f}    | {act}")
+
+        lines = [
+            f"Engine {engine_id} — RUL Prediction",
+            f"  Latest cycle    : {latest_cycle}",
+            f"  Predicted RUL   : {latest_pred:.1f} cycles",
+            f"  Actual RUL      : {actual_rul}",
+            f"  Risk level      : {risk}",
+            "",
+            "  Recent trend (last 5 cycles):",
+            *trend_lines,
+        ]
+        return "\n".join(lines)
+
+    except FileNotFoundError as exc:
+        return f"Model not found: {exc}"
+    except Exception as exc:
+        log.exception("predict_rul failed")
+        return f"Error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 4 — Fleet-wide system summary
+# ---------------------------------------------------------------------------
 
 @tool
 def get_system_summary() -> str:
-    """Return a high-level summary of current system health metrics."""
-    runner = QueryRunner()
-    return runner.system_summary()
+    """Return a high-level fleet health summary from PostgreSQL.
 
+    Reports per-dataset counts of engines, total readings, anomaly rate,
+    and average RUL across all engines in the database.
+    """
+    from db.queries import QueryRunner
+
+    try:
+        runner  = QueryRunner()
+        summary = runner.system_summary()
+
+        # Also compute risk breakdown (critical / warning / normal)
+        risk_sql = """
+            SELECT
+                CASE
+                    WHEN rul < 30 THEN 'CRITICAL'
+                    WHEN rul < 60 THEN 'WARNING'
+                    ELSE 'NORMAL'
+                END                    AS risk_level,
+                COUNT(DISTINCT engine_id) AS engines,
+                COUNT(*)               AS readings
+            FROM sensor_readings
+            WHERE cycle = (
+                SELECT MAX(s2.cycle)
+                FROM sensor_readings s2
+                WHERE s2.engine_id = sensor_readings.engine_id
+            )
+            GROUP BY risk_level
+            ORDER BY risk_level
+        """
+        risk_table = runner.execute_read(risk_sql)
+
+        return (
+            "=== Fleet Summary ===\n"
+            + summary
+            + "\n\n=== Latest-Cycle Risk Breakdown ===\n"
+            + risk_table
+        )
+    except Exception as exc:
+        log.exception("get_system_summary failed")
+        return f"Error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool registry
+# ---------------------------------------------------------------------------
 
 def get_tools() -> list:
-    return [query_database, detect_anomalies, get_system_summary]
+    return [query_database, detect_anomalies, predict_rul, get_system_summary]

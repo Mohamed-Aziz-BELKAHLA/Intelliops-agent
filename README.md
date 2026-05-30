@@ -387,11 +387,26 @@ MLFLOW_TRACKING_URI=sqlite:///mlflow.db
 
 ## Screenshots
 
-> Add screenshots to `docs/screenshots/` and update paths below.
+**Fleet Dashboard** — real-time risk overview across all 100 engines
+![Fleet Dashboard](docs/screenshots/fleet_dashboard.png)
 
-| Fleet Dashboard | Engine Detail | Agent Chat |
-|:---:|:---:|:---:|
-| _(fleet_dashboard.png)_ | _(engine_detail.png)_ | _(agent_chat.png)_ |
+**Engine Detail** — per-engine sensor history, RUL trend, and anomaly timeline
+![Engine Detail](docs/screenshots/engine_detail.png)
+
+**Sensor History** — multi-sensor time-series plots for a single engine
+![Sensor History](docs/screenshots/sensor_history.png)
+
+**Agent Chat** — conversational ReAct agent answering natural-language queries
+![Agent Chat](docs/screenshots/agent_chat.png)
+
+**Neo4j Knowledge Graph** — engine → sensor → component → alert topology
+![Neo4j Knowledge Graph](docs/screenshots/neo4j_graph.png)
+
+**FastAPI Swagger UI** — interactive API docs for all 9 endpoints
+![FastAPI Swagger UI](docs/screenshots/fastapi_swagger.png)
+
+**pytest Results** — all 5 smoke tests passing in CI
+![pytest Results](docs/screenshots/pytest_results.png)
 
 ---
 

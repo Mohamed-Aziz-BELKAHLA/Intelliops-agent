@@ -1,0 +1,157 @@
+INTELLIOPS TURBOFAN ENGINE SENSOR REFERENCE GUIDE
+==================================================
+
+DOCUMENT: SENS-001 | VERSION: 1.4 | CLASSIFICATION: TECHNICAL
+
+---
+
+OVERVIEW
+
+The IntelliOps system monitors 17 active sensors per engine cycle, drawn from the NASA CMAPSS turbofan engine dataset (FD001–FD004). Four sensors (1, 10, 18, 19) are excluded because they remain constant across all operating conditions and carry no diagnostic value. This guide describes each active sensor, its physical meaning, its nominal operating range, and its diagnostic significance.
+
+---
+
+SENSOR DESCRIPTIONS
+
+SENSOR_2 — Fan Inlet Temperature (T2)
+  Physical parameter: Total temperature at fan inlet stage
+  Unit: Degrees Rankine (°R)
+  Nominal range: 445 – 550 °R (depending on flight condition)
+  Diagnostic significance: Reflects ambient and inlet conditions. Sustained elevation above nominal indicates inlet icing or unusual atmospheric ingestion. Used as input feature for both Isolation Forest and Random Forest RUL models.
+
+SENSOR_3 — Low-Pressure Compressor (LPC) Outlet Temperature (T24)
+  Physical parameter: Total temperature at the outlet of the LPC (booster) stage
+  Unit: Degrees Rankine (°R)
+  Nominal range: 550 – 700 °R
+  Diagnostic significance: Temperature rise across LPC indicates compressor efficiency. A rising trend relative to T2 indicates LPC degradation. Sharp spikes suggest transient surge events.
+
+SENSOR_4 — High-Pressure Compressor (HPC) Outlet Temperature (T30)
+  Physical parameter: Total temperature at HPC exit / combustor inlet
+  Unit: Degrees Rankine (°R)
+  Nominal range: 1100 – 1400 °R
+  Diagnostic significance: One of the most sensitive degradation indicators. Gradual rise indicates HPC fouling or tip-clearance increase. Monitored closely in WARNING and CRITICAL engines. Trigger threshold: > 15°R above 50-cycle rolling mean warrants escalation.
+
+SENSOR_5 — Low-Pressure Turbine (LPT) Outlet Temperature (T50)
+  Physical parameter: Total temperature at LPT exit
+  Unit: Degrees Rankine (°R)
+  Nominal range: 1050 – 1300 °R
+  Diagnostic significance: Elevated T50 may indicate LPT blade erosion or hot-section degradation. Combined with sensor_14 for combustion health assessment.
+
+SENSOR_6 — Fan Inlet Total Pressure (P2)
+  Physical parameter: Total pressure at the fan face
+  Unit: Pounds per square inch absolute (psia)
+  Nominal range: 4 – 15 psia
+  Diagnostic significance: Reflects altitude and Mach number operating conditions. Anomalous drops may indicate inlet distortion or foreign object damage.
+
+SENSOR_7 — Bypass-Duct Static Pressure (P15)
+  Physical parameter: Static pressure in the bypass duct
+  Unit: psia
+  Nominal range: 8 – 25 psia
+  Diagnostic significance: Deviation from expected P15 at a given fan pressure ratio indicates bypass-duct leakage or nacelle damage.
+
+SENSOR_8 — HPC Outlet Pressure (P30)
+  Physical parameter: Total pressure at the HPC discharge / combustor inlet
+  Unit: psia
+  Nominal range: 100 – 300 psia
+  Diagnostic significance: Core health indicator. Falling P30 at constant throttle indicates HPC fouling, blade erosion, or tip seal degradation. Closely correlated with sensor_4 and sensor_13 for compressor health triangulation.
+
+SENSOR_9 — Physical Fan Speed (Nf)
+  Physical parameter: Rotational speed of the fan spool (N1 shaft)
+  Unit: Revolutions per minute (rpm)
+  Nominal range: 1800 – 2500 rpm (sea level takeoff)
+  Diagnostic significance: Fan speed is a primary indicator of fan blade health and N1 bearing condition. Increasing standard deviation in fan speed over successive cycles suggests developing fan imbalance or bearing wear. A step-drop in Nf at constant throttle indicates fan stall or blade loss. Abnormal Nf patterns are the most common precursor to anomaly flag by the Isolation Forest model.
+
+SENSOR_11 — Physical Core Speed (Nc) / Compressor Stage Speed
+  Physical parameter: Rotational speed of the core (high-pressure) spool (N2 shaft)
+  Unit: rpm
+  Nominal range: 8500 – 11500 rpm
+  Diagnostic significance: Core speed is directly related to compressor pressure delivery. Deviations from expected Nc at a given throttle setting indicate HPC degradation. Also described as compressor spool speed. A slow decline in Nc over many cycles is characteristic of gradual compressor fouling. Rapid variation indicates surge or stall instability.
+
+SENSOR_12 — Engine Pressure Ratio (EPR)
+  Physical parameter: Ratio of LPT exit total pressure (P50) to fan inlet total pressure (P2)
+  Unit: Dimensionless
+  Nominal range: 1.10 – 1.50
+  Diagnostic significance: EPR is the primary thrust-setting parameter. Declining EPR at constant throttle means net thrust reduction — directly impacts aircraft performance. Used to detect gradual fan and turbine degradation.
+
+SENSOR_13 — HPC Outlet Static Pressure (Ps30)
+  Physical parameter: Static pressure measured at the HPC discharge case
+  Unit: psia
+  Nominal range: 85 – 260 psia
+  Diagnostic significance: Compared with total pressure (sensor_8) to derive HPC Mach number. Trends corroborate compressor efficiency calculations. Used by the fuel flow ratio (sensor_14) for combustor monitoring.
+
+SENSOR_14 — Fuel Flow Ratio (phi / W31)
+  Physical parameter: Ratio of fuel flow (pps) to Ps30 (psi) — corrected combustor fuel delivery
+  Unit: pps/psi
+  Nominal range: 0.02 – 0.10
+  Diagnostic significance: The fuel flow ratio to compressor discharge pressure is a combustion efficiency indicator and is closely related to turbine inlet temperature. Increasing phi at constant thrust indicates combustor degradation or turbine guide vane damage. Often described informally as turbine temperature proxy. A consistently high phi value is one of the strongest RUL predictors in the Random Forest model.
+
+SENSOR_15 — Corrected Fan Speed (NRf)
+  Physical parameter: Fan speed corrected to standard day conditions (T2/T2_ref)
+  Unit: rpm (corrected)
+  Nominal range: 1900 – 2600 rpm
+  Diagnostic significance: Corrected speed removes the influence of ambient temperature, making comparisons across different flight conditions valid. Drift in NRf relative to Nf (sensor_9) suggests the inlet temperature correction factor is changing — a sign of temperature sensor calibration drift or unusual inlet flow.
+
+SENSOR_16 — Corrected Core Speed (NRc)
+  Physical parameter: Core speed corrected to standard day conditions
+  Unit: rpm (corrected)
+  Nominal range: 8800 – 11800 rpm
+  Diagnostic significance: Same correction principle as NRf but for the core spool. Used alongside sensor_11 to decouple ambient effects from mechanical degradation signals.
+
+SENSOR_17 — Bypass Ratio (BPR)
+  Physical parameter: Ratio of bypass airflow to core (combustor) airflow
+  Unit: Dimensionless
+  Nominal range: 4.5 – 6.5
+  Diagnostic significance: A declining bypass ratio at constant fan speed indicates increasing core airflow demand — may result from high-pressure turbine (HPT) nozzle blockage or HPT blade tip clearance issues. Sustained BPR reduction below nominal lowers propulsive efficiency and thermal margin.
+
+SENSOR_20 — Bleed Enthalpy (htBleed)
+  Physical parameter: Specific enthalpy of bleed air extracted from the HPC
+  Unit: BTU/lbm (dimensionless in dataset)
+  Nominal range: 0.92 – 1.05
+  Diagnostic significance: Aircraft systems (cabin pressurization, wing anti-ice) draw bleed air from the HPC. Unusual htBleed values indicate either excessive off-take demand or HPC efficiency changes. Elevated bleed enthalpy increases turbine inlet temperature and accelerates hot-section life consumption.
+
+SENSOR_21 — Demanded Fan Speed / Bleed Air Flow (W31)
+  Physical parameter: Mass flow rate of bleed air at station 31 (HPC bleed port)
+  Unit: lbm/s
+  Nominal range: 4 – 14 lbm/s
+  Diagnostic significance: High bleed demand from ground operations or anti-ice systems loads the engine thermally. Anomalous W31 trends can indicate incorrect system scheduling, leaking check valves, or excessive customer bleed loads accelerating engine degradation.
+
+---
+
+SENSOR CORRELATION GROUPS
+
+Group A — Compressor Health: sensor_3, sensor_4, sensor_8, sensor_11, sensor_13, sensor_16
+  These sensors collectively characterize HPC performance. Simultaneous degradation in all members strongly predicts imminent HPC refurbishment need.
+
+Group B — Turbine / Combustion Health: sensor_5, sensor_14, sensor_17, sensor_20
+  Correlated rise indicates hot-section wear. Divergence between sensor_14 and sensor_5 may indicate combustor liner cracking.
+
+Group C — Fan Health: sensor_9, sensor_12, sensor_15, sensor_21
+  Fan spool dynamics, thrust delivery, and bypass airflow. Abnormalities here affect fuel efficiency before safety margins are impacted.
+
+Group D — Inlet / Ambient Conditions: sensor_2, sensor_6, sensor_7
+  Mostly driven by flight envelope, but persistent anomalies indicate inlet or nacelle structural issues.
+
+---
+
+EXCLUDED SENSORS
+
+The following four sensors are constant across all conditions and excluded from ML models:
+  - Sensor_1: Total temperature at fan inlet (duplicate of ambient, zero variance)
+  - Sensor_10: Physical fan speed alternate measurement (zero variance in dataset)
+  - Sensor_18: Bypass ratio measurement (alternate, zero variance)
+  - Sensor_19: Bleed enthalpy alternate (zero variance)
+
+---
+
+SENSOR ANOMALY INTERPRETATION
+
+When the Isolation Forest flags an engine as anomalous, the following sensor combinations are most frequently responsible:
+
+  - sensor_9 + sensor_11 divergence: Fan/core speed decoupling — bearing or seal issue
+  - sensor_4 + sensor_14 joint rise: HPC fouling driving combustor over-fueling
+  - sensor_8 drop + sensor_11 stable: HPC tip seal degradation
+  - sensor_17 decline + sensor_12 stable: Bypass duct restriction
+
+---
+
+END OF DOCUMENT SENS-001

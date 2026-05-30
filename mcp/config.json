@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "intelliops": {
+      "command": "python",
+      "args": ["mcp/server.py"],
+      "transport": "stdio",
+      "env": {
+        "PYTHONPATH": "."
+      },
+      "description": "IntelliOps predictive-maintenance tools: engine status, fleet summary, and maintenance documentation search"
+    }
+  }
+}

@@ -1,0 +1,197 @@
+INTELLIOPS ANOMALY DETECTION GUIDE
+====================================
+
+DOCUMENT: ANOM-001 | VERSION: 1.3 | CLASSIFICATION: TECHNICAL
+
+---
+
+OVERVIEW
+
+The IntelliOps anomaly detection system uses an Isolation Forest model to identify cycles where an engine's sensor readings deviate significantly from the normal operating envelope. This guide explains the algorithm, the scoring system, and how to interpret anomaly outputs from the detect_anomalies tool.
+
+---
+
+SECTION 1 — HOW ISOLATION FOREST WORKS
+
+1.1 Algorithm Concept
+Isolation Forest is an unsupervised machine learning algorithm designed specifically for anomaly detection. It exploits the key insight that anomalous data points are "few and different" — they are numerically isolated more easily than normal points.
+
+The algorithm builds an ensemble of random binary decision trees (isolation trees). For each tree:
+  1. A random feature (sensor) is selected.
+  2. A random split value between the feature's min and max is chosen.
+  3. Data points that fall outside the main cluster require fewer splits to isolate.
+
+Anomalous readings (unusual sensor combinations) end up isolated in shallow tree branches — they require fewer splits because they sit far from the dense normal region.
+
+1.2 Anomaly Score
+The Isolation Forest produces an anomaly score for each observation:
+
+  Score formula: s(x, n) = 2^(-E[h(x)] / c(n))
+    where E[h(x)] is the average path length to isolate x across all trees
+    and c(n) is the expected average path length for a dataset of size n.
+
+  Score interpretation:
+    Score close to +1 (positive): The point is deep in tree structures → normal behavior.
+    Score close to 0: Ambiguous — could be marginally normal or marginally anomalous.
+    Score close to -1 (negative): The point is isolated in shallow branches → anomalous.
+
+  IntelliOps reports score_samples() output from scikit-learn's Isolation Forest:
+    This is the raw anomaly score (negated decision function).
+    Values typically range from -0.5 to +0.5 in practice.
+    The boundary between normal and anomalous is at approximately 0 (can vary by contamination setting).
+
+1.3 Binary Classification
+In addition to the continuous score, each cycle is classified as:
+  ANOMALY: predict() returns -1 (anomalous)
+  NORMAL:  predict() returns +1 (within normal envelope)
+
+The classification boundary is determined by the contamination parameter set during training. The IntelliOps model uses a contamination of 0.05, meaning 5% of training data was assumed to be anomalous.
+
+---
+
+SECTION 2 — TRAINING DETAILS
+
+2.1 Training Data
+  - Dataset: NASA CMAPSS FD001–FD004 cleaned sensor readings
+  - Features: All 17 active sensors (sensor_2, sensor_3, sensor_4, sensor_5, sensor_6, sensor_7, sensor_8, sensor_9, sensor_11, sensor_12, sensor_13, sensor_14, sensor_15, sensor_16, sensor_17, sensor_20, sensor_21)
+  - Preprocessing: StandardScaler applied before training (zero mean, unit variance)
+  - Model: sklearn IsolationForest with n_estimators=200, contamination=0.05, random_state=42
+
+2.2 Feature Scaling
+All 17 sensor features are normalized using a StandardScaler (feature_scaler.joblib) before being passed to the Isolation Forest. The scaler parameters (mean and standard deviation) were fit on the training data and are applied identically at inference time. This ensures the model receives sensor values in the same scale it was trained on.
+
+2.3 What "Normal" Means in the Model
+The Isolation Forest learned the typical multivariate sensor distribution of healthy and moderately degraded engines. A reading is "normal" if its combination of 17 sensor values falls within the dense region of the training distribution. A reading is "anomalous" if the sensor combination is unusual — regardless of whether each individual sensor is within range.
+
+This means: A sensor can be individually within spec but still contribute to an anomaly flag if the combination of all 17 sensors is atypical. Cross-sensor relationships are captured.
+
+---
+
+SECTION 3 — INTERPRETING ANOMALY SCORES
+
+3.1 Score Thresholds in Practice
+
+  Score > 0 (NORMAL region)
+    Engine behavior is within the modeled normal envelope.
+    Continue standard monitoring.
+
+  -0.10 <= Score <= 0 (MILD — WATCH)
+    Borderline behavior. May reflect unusual but benign operating conditions (e.g., extreme altitude, heavy anti-ice use). Monitor for persistence: if 3+ consecutive cycles are in this range, escalate.
+
+  -0.20 <= Score < -0.10 (MODERATE ANOMALY)
+    Clear deviation from normal. Investigate which sensor group is responsible.
+    Use the sensor correlation groups from SENS-001 to narrow the source.
+    Does not require immediate grounding unless combined with CRITICAL RUL.
+
+  Score < -0.20 (SEVERE ANOMALY)
+    Highly unusual sensor pattern. The engine's behavior is far from anything seen in the training data. Immediate inspection is warranted.
+    Possible causes: mechanical event (blade loss, seal failure), sensor fault, or severe ingestion damage.
+
+3.2 Anomaly Percentage Over Engine Life
+A healthy engine with gradual degradation typically shows:
+  - Anomaly rate < 5% in its first two-thirds of life
+  - Anomaly rate 5–15% in the final third of life
+  - A sudden jump to > 20% anomaly rate mid-life suggests an abrupt fault, not gradual wear
+
+3.3 First Anomalous Cycle
+The detect_anomalies tool reports the first anomalous cycle detected for an engine. This is useful for:
+  - Determining when degradation began (for root cause analysis)
+  - Correlating with known operational events (e.g., bird strike logged on cycle 72)
+  - Calculating how long the engine has been operating in a degraded state
+
+---
+
+SECTION 4 — HOW DETECT_ANOMALIES PROCESSES DATA
+
+4.1 Step-by-Step Process (detect_anomalies tool)
+
+  Step 1: Query PostgreSQL for all sensor readings for the requested engine_id.
+  Step 2: Extract the 17 active sensor columns (no RUL or metadata).
+  Step 3: Apply the saved StandardScaler (feature_scaler.joblib) to normalize features.
+  Step 4: Run Isolation Forest (isolation_forest.joblib) predict() to get binary labels (-1 or +1).
+  Step 5: Run score_samples() to get continuous anomaly scores.
+  Step 6: Compute summary statistics: total cycles, anomaly count, anomaly percentage.
+  Step 7: Identify the first anomalous cycle (if any).
+  Step 8: Report latest cycle's score and flag.
+
+4.2 Output Summary Fields
+  Total cycles analyzed: How many operating cycles exist in the database for this engine.
+  Anomalies detected: Count and percentage of cycles classified as anomalous.
+  First anomaly cycle: The earliest cycle number where anomalous behavior appeared.
+  Latest cycle: The most recent cycle number in the database.
+  Latest RUL: The database-stored RUL value for the most recent cycle.
+  Latest score: Isolation Forest score for the most recent cycle.
+  Latest flag: Whether the most recent cycle is classified as anomalous (ANOMALY or normal).
+
+---
+
+SECTION 5 — DISTINGUISHING ANOMALY TYPES
+
+5.1 Gradual Drift Anomalies
+Characteristic: Anomaly score slowly moves from positive toward increasingly negative values over many cycles.
+Cause: Gradual mechanical degradation — compressor fouling, turbine blade erosion, increasing tip clearances.
+Action: This is expected end-of-life behavior. Correlate with RUL prediction for maintenance planning.
+
+5.2 Step-Change Anomalies
+Characteristic: Score was normal, then suddenly drops sharply in a single or a few cycles.
+Cause: Acute event — foreign object ingestion, bearing failure onset, sudden seal damage.
+Action: Immediate investigation. Check maintenance logs for any flight anomalies on the flagged cycle. Possible sensor fault — cross-check other sensors in the same group before grounding.
+
+5.3 Cyclical / Intermittent Anomalies
+Characteristic: Score alternates between normal and anomalous across cycles without clear trend.
+Cause: Operating condition variation, recurring transient events, or sensor noise.
+Action: Review whether anomalies cluster around specific flight profiles. If they are random and score stays near 0, likely benign. If score dips below -0.10 on flagged cycles, investigate sensor_9 and sensor_11 for intermittent faults.
+
+5.4 Sensor Fault vs. Real Anomaly
+It is important to distinguish between a true engine anomaly and a sensor measurement fault:
+
+  Sensor fault indicators:
+    - Only one sensor in the correlation group is anomalous while others are normal
+    - Score is extremely low (-0.40 or below) — often a sensor stuck at zero or max value
+    - No corresponding change in RUL prediction (RUL model uses same sensors, would also shift)
+    - Anomaly is perfectly correlated with a specific sensor reading that is physically impossible
+
+  Real anomaly indicators:
+    - Multiple sensors in the same correlation group shift simultaneously
+    - Anomaly score decline correlates with progressive RUL decline
+    - Anomaly pattern matches known engine degradation signatures (see Section 5 of SENS-001)
+
+---
+
+SECTION 6 — COMBINING ANOMALY AND RUL INFORMATION
+
+6.1 Decision Matrix
+
+  NORMAL RUL + NORMAL anomaly: Healthy engine. Continue standard monitoring.
+
+  NORMAL RUL + MILD anomaly (score -0.10 to 0): Possible early degradation onset. Increase monitoring.
+
+  NORMAL RUL + MODERATE/SEVERE anomaly: Unusual. Check for sensor fault first. If real, schedule inspection.
+
+  WARNING RUL + NORMAL anomaly: Gradual predictable degradation. Plan maintenance per MAINT-001 Section 2.
+
+  WARNING RUL + MODERATE anomaly: Degradation confirmed from both models. Accelerate maintenance timeline.
+
+  CRITICAL RUL + ANY anomaly: Maximum urgency. Apply MAINT-001 Section 1 protocol immediately.
+
+  ANY RUL + SEVERE anomaly (score < -0.20): Immediate inspection regardless of RUL.
+
+6.2 Confidence Boost
+When both models agree (high RUL degradation AND high anomaly score), confidence in the diagnosis is significantly higher than either model alone. Use compound outputs to justify maintenance decisions to stakeholders.
+
+---
+
+SECTION 7 — LIMITATIONS OF THE MODEL
+
+7.1 Training Distribution Constraints
+The Isolation Forest was trained on CMAPSS data from a specific family of turbofan engine operating profiles. Engines operating in significantly different conditions (very short cycles, extreme altitude, atypical power settings) may generate anomaly flags that are not indicative of real degradation.
+
+7.2 No Fault Mode Identification
+The Isolation Forest identifies THAT a reading is anomalous but not WHY. It does not output which sensor or fault mode is responsible. Use the sensor correlation groups (SENS-001) and physical reasoning to identify the root cause.
+
+7.3 Contamination Parameter Sensitivity
+At contamination = 0.05, approximately 5% of readings will be classified as anomalous even on a perfectly healthy engine. Do not treat isolated anomaly cycles as definitive without a broader pattern.
+
+---
+
+END OF DOCUMENT ANOM-001

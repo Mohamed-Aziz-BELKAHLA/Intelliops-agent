@@ -1,0 +1,140 @@
+INTELLIOPS RUL PREDICTION INTERPRETATION GUIDE
+===============================================
+
+DOCUMENT: RUL-001 | VERSION: 2.0 | CLASSIFICATION: TECHNICAL
+
+---
+
+OVERVIEW
+
+Remaining Useful Life (RUL) is a prognostic metric that estimates how many more operating cycles an engine can safely run before requiring major maintenance or overhaul. In IntelliOps, RUL is predicted by a Random Forest regression model trained on the NASA CMAPSS turbofan dataset. This guide explains how RUL is computed, what the values mean operationally, and how to act on them.
+
+---
+
+SECTION 1 — WHAT RUL MEANS
+
+1.1 Definition
+RUL is defined as the number of remaining engine operating cycles until end-of-useful-life. An "operating cycle" in the CMAPSS dataset corresponds to one complete flight segment (takeoff, cruise, landing). RUL = 0 means the engine has exhausted its modeled useful life and requires removal for maintenance.
+
+1.2 How RUL is Estimated
+The IntelliOps Random Forest model was trained to predict RUL from the 17 active sensor readings at each cycle. It learned the degradation patterns characteristic of turbofan engines across datasets FD001–FD004. Key aspects:
+  - The model outputs a continuous float (e.g., 47.3 cycles)
+  - Round to nearest integer for reporting to maintenance staff
+  - The model is most accurate in the range 10–120 cycles
+  - Predictions above 130 cycles have higher uncertainty — treat as "engine is healthy"
+
+1.3 RUL vs. Calendar Time
+RUL is measured in operating cycles, not calendar days. The conversion depends on utilization rate. For a fleet flying 4 cycles/day, RUL = 30 corresponds to approximately 7–8 calendar days. For a reserve aircraft flying 1 cycle/day, RUL = 30 is about 30 days.
+
+---
+
+SECTION 2 — RISK LEVEL CLASSIFICATIONS
+
+2.1 CRITICAL (RUL < 30 cycles)
+  Meaning: The engine is approaching the end of its modeled useful life rapidly.
+  Operational implication: Engine should be grounded for inspection.
+  Context: At this RUL, sensor degradation trends become steep and nonlinear. The model's confidence interval widens. Physical inspection is required to confirm model findings.
+  Do not assume the engine will fail exactly at RUL = 0. The RUL is a probabilistic estimate. However, operating a CRITICAL engine beyond RUL = 0 without inspection carries unacceptable risk.
+
+2.2 WARNING (30 <= RUL < 60 cycles)
+  Meaning: Engine degradation is measurable and accelerating. Planning window is open.
+  Operational implication: Schedule maintenance within the next 15–30 cycles.
+  Context: Sensor trends are becoming distinguishable from healthy engines. This is the optimal window to plan maintenance without unscheduled removal. Acting during WARNING status significantly reduces cost compared to CRITICAL emergency removal.
+
+2.3 NORMAL (RUL >= 60 cycles)
+  Meaning: Engine health is within acceptable parameters.
+  Operational implication: Continue standard operations. Maintain monitoring cadence.
+  Context: A NORMAL RUL does not mean the engine is "new." It means the current degradation trajectory does not indicate near-term removal need. Always check the trend — a NORMAL engine declining rapidly may transition to WARNING within 10 cycles.
+
+2.4 Advisory Zone (60 <= RUL < 90 cycles)
+  This is an informal sub-classification of NORMAL where the maintenance team is advised to begin long-lead parts reservation. No operational restrictions apply, but parts ordering should be initiated.
+
+---
+
+SECTION 3 — INTERPRETING THE RUL TREND TABLE
+
+The predict_rul tool returns a 5-cycle trend table showing both predicted and actual RUL (when available). Use this table to assess degradation rate:
+
+  Healthy degradation: Predicted RUL declining by approximately 1 cycle per operating cycle.
+    Example: 95 → 94 → 93 → 92 → 91 (predicted) — completely normal, confirms linear degradation.
+
+  Accelerating degradation: Predicted RUL declining faster than 1 per cycle.
+    Example: 65 → 62 → 58 → 52 → 45 — decline of 5 cycles per cycle in the last step.
+    This pattern indicates nonlinear failure progression. Escalate alert level immediately.
+
+  Stable / slowly declining: Predicted RUL declining by less than 0.5 per cycle.
+    May indicate the engine has reached a stable degraded state. Continue monitoring.
+
+  Increasing RUL trend: Can occur after engine wash or performance recovery.
+    If not associated with a maintenance action, may indicate model artifact — cross-check with anomaly score.
+
+3.1 Predicted vs. Actual RUL Discrepancy
+When actual RUL is available (from dataset labels):
+  - Discrepancy < 10 cycles: Model is performing well. Trust the prediction.
+  - Discrepancy 10–25 cycles: Within acceptable error range; no action, but note the trend.
+  - Discrepancy > 25 cycles: Model may be poorly calibrated for this operating regime. Flag for engineering review. Cross-check with anomaly detection output.
+
+---
+
+SECTION 4 — MODEL PERFORMANCE CHARACTERISTICS
+
+4.1 Dataset-Specific Accuracy
+The Random Forest model was trained and validated on all four FD datasets:
+  - FD001 (single operating condition, single fault mode): Lowest prediction error ~8 cycles RMSE
+  - FD002 (6 operating conditions, single fault mode): ~12 cycles RMSE
+  - FD003 (single operating condition, two fault modes): ~10 cycles RMSE
+  - FD004 (6 operating conditions, two fault modes): ~15 cycles RMSE
+
+Higher RMSE datasets (FD002, FD004) require greater caution when acting on borderline predictions near the WARNING/CRITICAL boundary.
+
+4.2 When to Trust the Prediction
+Trust the RUL prediction when:
+  - The anomaly score is normal (> 0) — the engine is behaving within the training distribution
+  - At least 30 prior cycles of data exist for this engine
+  - The 5-cycle RUL trend is consistent with the model's output (no sudden jumps)
+
+Exercise caution when:
+  - The anomaly score is below -0.10 simultaneously — unusual behavior may not be well-modeled
+  - The engine is in its first 10 cycles (insufficient operating history for reliable prediction)
+  - Multiple sensors in the same correlation group show simultaneous step-changes (possible sensor fault)
+
+4.3 RUL Confidence Intervals
+The Random Forest model uses 200 estimators. The prediction uncertainty can be estimated from the standard deviation of individual tree predictions:
+  - Low uncertainty: std < 10 cycles — prediction is reliable
+  - Moderate uncertainty: 10 <= std < 20 — add margin of 10 cycles to RUL for safety planning
+  - High uncertainty: std >= 20 — use conservative (lower) end of prediction range for maintenance scheduling
+
+---
+
+SECTION 5 — RUL AND MAINTENANCE ECONOMICS
+
+5.1 Optimal Maintenance Window
+Analysis of fleet data shows the economically optimal time to schedule engine removal is when RUL first enters the WARNING range (30–60 cycles). This provides:
+  - Sufficient lead time to source parts and schedule hangar
+  - Avoids costly unscheduled AOG (Aircraft on Ground) events
+  - Maximizes engine time on wing without risk
+
+5.2 Cost of Delayed Maintenance
+Removing an engine at RUL = 0 (CRITICAL, end of life) vs. RUL = 30 (early WARNING) results on average in:
+  - 40% higher repair cost due to cascading secondary damage
+  - 3x higher probability of unscheduled removal
+  - 2x longer shop visit duration
+
+5.3 Cost of Over-Maintenance
+Removing an engine too early (RUL > 90 cycles) wastes remaining useful life. Each cycle of unnecessary removal costs approximately equal to one engine-hour of maintenance labor. Use the trend data to avoid premature action.
+
+---
+
+SECTION 6 — RUL INTERPRETATION WORKFLOW
+
+Step 1: Check the risk level (CRITICAL / WARNING / NORMAL).
+Step 2: Review the 5-cycle trend table. Is degradation linear, accelerating, or stable?
+Step 3: Cross-check with detect_anomalies output. Does the anomaly score align with the RUL concern?
+Step 4: Compare predicted vs. actual RUL if available. Is the model tracking correctly?
+Step 5: Check the dataset (FD001–FD004) to assess prediction confidence level.
+Step 6: Apply the appropriate maintenance procedure per MAINT-001.
+Step 7: Log findings in the incident report per template INCID-001.
+
+---
+
+END OF DOCUMENT RUL-001

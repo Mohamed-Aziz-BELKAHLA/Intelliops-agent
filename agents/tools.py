@@ -1,12 +1,15 @@
 """
 agents/tools.py
 ---------------
-Four LangChain tools exposed to the LangGraph orchestrator:
+Seven LangChain tools exposed to the LangGraph orchestrator:
 
-  query_database   — natural-language → SQL → PostgreSQL
-  detect_anomalies — Isolation Forest scoring for a given engine
-  predict_rul      — Random Forest RUL prediction with risk classification
-  get_system_summary — fleet-wide health snapshot from PostgreSQL
+  query_database         — natural-language → SQL → PostgreSQL
+  detect_anomalies       — Isolation Forest scoring for a given engine
+  predict_rul            — Random Forest RUL prediction with risk classification
+  predict_rul_lstm       — LSTM deep learning RUL prediction (30-cycle sequence)
+  get_system_summary     — fleet-wide health snapshot from PostgreSQL
+  search_documentation   — RAG search over technical knowledge base
+  query_knowledge_graph  — Neo4j graph queries (topology, risk, similarity)
 """
 
 import os
@@ -367,8 +370,181 @@ def get_system_summary() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tool 5 — Documentation search via RAG
+# ---------------------------------------------------------------------------
+
+@tool
+def search_documentation(query: str) -> str:
+    """Search the IntelliOps technical documentation using semantic similarity.
+
+    Retrieves relevant chunks from the six knowledge-base documents:
+      - maintenance_procedures.txt  (CRITICAL / WARNING / NORMAL response procedures)
+      - sensor_guide.txt            (what each sensor measures and its diagnostic meaning)
+      - alert_rules.txt             (RUL and anomaly score thresholds for alerts)
+      - rul_interpretation.txt      (how to read and act on RUL predictions)
+      - anomaly_detection_guide.txt (Isolation Forest algorithm and score interpretation)
+      - incident_report_template.txt (structure for maintenance incident reports)
+
+    Examples:
+      - 'What does sensor_14 measure?'
+      - 'What should I do when RUL is below 30?'
+      - 'How do I interpret an anomaly score of -0.18?'
+      - 'What is the procedure for a CRITICAL engine?'
+    """
+    from agents.rag_pipeline import search
+
+    try:
+        return search(query)
+    except Exception as exc:
+        log.exception("search_documentation failed")
+        return f"Documentation search error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 6 — Neo4j knowledge graph queries
+# ---------------------------------------------------------------------------
+
+@tool
+def query_knowledge_graph(query: str) -> str:
+    """Query the Neo4j knowledge graph for engine topology, component risk,
+    and similarity analysis.
+
+    Use for questions about:
+      - Engine topology / neighbours: sensors, components, and alerts linked to
+        a specific engine (e.g. 'What are the neighbours of engine 42?',
+        'Show the topology of engine 7')
+      - Similar engines: engines in the same dataset with comparable RUL
+        (e.g. 'Find engines similar to engine 15', 'Which engines are like engine 3?')
+      - Critical engines graph: engines with RUL < 30 and their alert counts
+        (e.g. 'Show critical engines in the graph', 'Critical engine topology')
+      - Component risk map: which subsystems accumulate the most fleet-wide alerts
+        (e.g. 'Component risk map', 'Which components have the most alerts?')
+
+    Args:
+        query: Natural-language question about engine relationships or topology.
+    """
+    from graph.queries import (
+        get_engine_neighbors,
+        get_critical_engines_graph,
+        get_component_risk_map,
+        find_similar_engines,
+    )
+
+    q = query.lower()
+    engine_match = re.search(r"engine[_\s]*(\d+)", q)
+    engine_id    = int(engine_match.group(1)) if engine_match else None
+
+    try:
+        if "similar" in q or "like engine" in q:
+            if engine_id:
+                return find_similar_engines(engine_id)
+            return "Please specify an engine ID (e.g. 'find engines similar to engine 42')."
+
+        if any(kw in q for kw in ("critical", "rul < 30", "urgent")):
+            return get_critical_engines_graph()
+
+        if any(kw in q for kw in ("risk map", "component risk", "riskiest", "most alerts")):
+            return get_component_risk_map()
+
+        if engine_id:
+            return get_engine_neighbors(engine_id)
+
+        if any(kw in q for kw in ("component", "risk", "subsystem")):
+            return get_component_risk_map()
+
+        return (
+            "Please specify one of:\n"
+            "  • 'Engine neighbours for engine <id>' — topology of a specific engine\n"
+            "  • 'Similar engines to engine <id>' — engines with comparable RUL\n"
+            "  • 'Critical engines graph' — all engines with RUL < 30\n"
+            "  • 'Component risk map' — components ranked by fleet-wide alert count"
+        )
+
+    except Exception as exc:
+        log.exception("query_knowledge_graph failed")
+        return f"Knowledge graph error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 7 — LSTM deep learning RUL prediction
+# ---------------------------------------------------------------------------
+
+@tool
+def predict_rul_lstm(engine_id: int) -> str:
+    """Predict Remaining Useful Life using the LSTM deep learning model.
+
+    Fetches up to the last 30 sensor-reading cycles from PostgreSQL, builds a
+    30-cycle input sequence (left-padding with zeros when fewer cycles exist),
+    and runs inference through the trained LSTM model.
+
+    Use alongside predict_rul to compare deep learning vs Random Forest.
+
+    Args:
+        engine_id: The integer engine ID to predict for (e.g. 1, 42).
+    """
+    from db.connection import get_engine as get_db_engine
+    from models.lstm_rul import LSTM_SENSORS, SEQ_LEN, predict_sequence
+
+    try:
+        db_engine = get_db_engine()
+        sensor_cols_sql = ", ".join(LSTM_SENSORS)
+
+        with db_engine.connect() as conn:
+            df = pd.read_sql(
+                text(
+                    f"SELECT cycle, {sensor_cols_sql}, rul AS actual_rul "
+                    f"FROM sensor_readings "
+                    f"WHERE engine_id = :eid "
+                    f"ORDER BY cycle DESC "
+                    f"LIMIT :n"
+                ),
+                conn,
+                params={"eid": engine_id, "n": SEQ_LEN},
+            )
+
+        if df.empty:
+            return f"No sensor readings found for engine {engine_id}."
+
+        df = df.sort_values("cycle").reset_index(drop=True)
+
+        predicted_rul = predict_sequence(df)
+        latest        = df.iloc[-1]
+        latest_cycle  = int(latest["cycle"])
+        actual_rul    = int(latest["actual_rul"]) if pd.notna(latest["actual_rul"]) else "N/A"
+        risk          = _risk_level(predicted_rul)
+        cycles_used   = len(df)
+        padded        = cycles_used < SEQ_LEN
+
+        lines = [
+            f"Engine {engine_id} — LSTM RUL Prediction",
+            f"  Latest cycle    : {latest_cycle}",
+            f"  Predicted RUL   : {predicted_rul:.1f} cycles",
+            f"  Actual RUL      : {actual_rul}",
+            f"  Risk level      : {risk}",
+            f"  Model           : LSTM (deep learning, 30-cycle sequence)",
+            f"  Input cycles    : {cycles_used}/{SEQ_LEN}"
+            + (" [left-padded with zeros]" if padded else ""),
+        ]
+        return "\n".join(lines)
+
+    except FileNotFoundError as exc:
+        return f"Model not found: {exc}"
+    except Exception as exc:
+        log.exception("predict_rul_lstm failed")
+        return f"Error: {exc}"
+
+
+# ---------------------------------------------------------------------------
 # Tool registry
 # ---------------------------------------------------------------------------
 
 def get_tools() -> list:
-    return [query_database, detect_anomalies, predict_rul, get_system_summary]
+    return [
+        query_database,
+        detect_anomalies,
+        predict_rul,
+        predict_rul_lstm,
+        get_system_summary,
+        search_documentation,
+        query_knowledge_graph,
+    ]

@@ -4,7 +4,24 @@ agents/orchestrator.py
 LangGraph ReAct orchestrator with rolling conversation memory.
 
 Loop: Thought → Action → Observe → (repeat) → Answer
+
+MCP integration
+---------------
+The orchestrator can optionally merge tools loaded from MCP servers alongside
+the built-in LangChain tools.  Two usage patterns are supported:
+
+  # Sync (no MCP):
+  agent = OrchestratorAgent()
+
+  # Async (with MCP, recommended for FastAPI / async contexts):
+  agent, mcp_client = await OrchestratorAgent.with_mcp("mcp/config.json")
+  try:
+      answer = agent.run("What is the status of engine 42?")
+  finally:
+      await mcp_client.__aexit__(None, None, None)
 """
+
+from __future__ import annotations
 
 import os
 import logging
@@ -52,20 +69,36 @@ Rules:
 
 
 class OrchestratorAgent:
-    """ReAct LangGraph agent with a rolling conversation memory window."""
+    """ReAct LangGraph agent with a rolling conversation memory window.
+
+    Parameters
+    ----------
+    model:
+        Groq model name.
+    temperature:
+        LLM sampling temperature (0 = deterministic).
+    memory_size:
+        Maximum number of messages kept in the rolling window.
+    mcp_tools:
+        Optional list of LangChain-compatible tools loaded from an MCP server
+        via :func:`load_mcp_tools`.  They are appended to the built-in tool set
+        so the agent can call them alongside the native tools.
+    """
 
     def __init__(
         self,
         model: str = "llama-3.3-70b-versatile",
         temperature: float = 0.0,
         memory_size: int = 10,
+        mcp_tools: list | None = None,
     ):
         self.llm = ChatGroq(
             model=model,
             temperature=temperature,
             api_key=os.getenv("GROQ_API_KEY"),
         )
-        self.tools = get_tools()
+        # Merge built-in LangChain tools with any MCP-sourced tools
+        self.tools = get_tools() + (mcp_tools or [])
         self.llm_with_tools = self.llm.bind_tools(self.tools)
         # Rolling window — stores HumanMessage / AIMessage pairs only
         self._memory: deque = deque(maxlen=memory_size)
@@ -172,3 +205,77 @@ class OrchestratorAgent:
             {"messages": messages},
             stream_mode="updates",
         )
+
+    # ------------------------------------------------------------------
+    # MCP factory
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def with_mcp(
+        cls,
+        config_path: str = "mcp/config.json",
+        **kwargs,
+    ) -> tuple[OrchestratorAgent, object]:
+        """Async factory: create an agent with MCP tools pre-loaded.
+
+        Starts the MCP server process(es) defined in *config_path* and converts
+        their tools to LangChain format so the agent can call them alongside the
+        built-in tools.
+
+        Returns ``(agent, mcp_client)``.  Keep *mcp_client* alive for as long as
+        the agent is in use; close it when done::
+
+            agent, mcp_client = await OrchestratorAgent.with_mcp()
+            try:
+                print(agent.run("Fleet status?"))
+            finally:
+                await mcp_client.__aexit__(None, None, None)
+        """
+        tools, client = await load_mcp_tools(config_path)
+        return cls(mcp_tools=tools, **kwargs), client
+
+
+# ---------------------------------------------------------------------------
+# Module-level MCP helper
+# ---------------------------------------------------------------------------
+
+async def load_mcp_tools(
+    config_path: str = "mcp/config.json",
+) -> tuple[list, object]:
+    """Start MCP servers from *config_path* and return LangChain tools + client.
+
+    The caller is responsible for keeping the returned *client* alive while
+    the tools are in use (the client owns the server subprocess).  Call
+    ``await client.__aexit__(None, None, None)`` to shut it down cleanly.
+
+    Parameters
+    ----------
+    config_path:
+        Path to an MCP config JSON file with a top-level ``mcpServers`` key
+        (same format used by Claude Desktop and ``mcp/config.json``).
+
+    Returns
+    -------
+    (tools, client)
+        *tools* — list of LangChain ``BaseTool`` instances ready to pass as
+        ``mcp_tools`` to :class:`OrchestratorAgent`.
+        *client* — the live ``MultiServerMCPClient``; keep it referenced.
+    """
+    import json
+    from pathlib import Path
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    servers = raw.get("mcpServers", raw)  # handle bare-servers format too
+
+    client = MultiServerMCPClient(servers)
+    await client.__aenter__()
+    tools = client.get_tools()
+
+    log.info(
+        "MCP: loaded %d tool(s) from %s — %s",
+        len(tools),
+        config_path,
+        [t.name for t in tools],
+    )
+    return tools, client

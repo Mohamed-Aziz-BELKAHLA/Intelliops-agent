@@ -1,0 +1,38 @@
+# Virtual environment
+venv/
+.venv/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Secrets — never bake credentials into the image
+.env
+.env.*
+!.env.example
+
+# MLflow run artifacts (large, not needed at runtime)
+mlartifacts/
+mlflow.db
+
+# Raw training datasets (large, models are pre-trained)
+data/raw/
+
+# Development tooling
+notebooks/
+.git/
+.github/
+.claude/
+
+# Test / coverage artifacts
+tests/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db

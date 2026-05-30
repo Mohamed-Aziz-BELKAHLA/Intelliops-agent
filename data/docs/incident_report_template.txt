@@ -1,0 +1,192 @@
+INTELLIOPS ENGINE INCIDENT REPORT TEMPLATE
+===========================================
+
+DOCUMENT: INCID-001 | VERSION: 1.2 | CLASSIFICATION: OPERATIONAL
+FORM TYPE: Fill-in template for generating maintenance incident reports
+
+---
+
+INSTRUCTIONS FOR USE
+
+This template is used to generate structured incident reports for engine maintenance events triggered by IntelliOps alerts. Fill in each bracketed field with the relevant information. Sections marked [REQUIRED] must be completed before the report is considered valid. Sections marked [IF APPLICABLE] are completed only when the condition is met. The completed report must be submitted to the Maintenance Information System (MIS) within the timeframes specified in ALERT-001.
+
+When using the IntelliOps agent to generate a report, provide the engine_id and relevant alert details; the agent will populate the sensor data and model output sections automatically using the detect_anomalies and predict_rul tools.
+
+---
+
+============================
+INTELLIOPS INCIDENT REPORT
+============================
+
+REPORT ID:        [AUTO-GENERATED: IR-YYYYMMDD-NNNN]
+REPORT DATE:      [DATE: YYYY-MM-DD]
+REPORT TIME:      [TIME: HH:MM UTC]
+PREPARED BY:      [TECHNICIAN NAME / AGENT ID]
+STATUS:           [OPEN / IN PROGRESS / CLOSED]
+
+---
+
+SECTION A — ENGINE IDENTIFICATION [REQUIRED]
+
+Engine ID:        [engine_id from IntelliOps database]
+Dataset Group:    [FD001 / FD002 / FD003 / FD004]
+Fleet Position:   [TAIL NUMBER or POSITION if applicable]
+Cycle at Alert:   [Cycle number when alert was triggered]
+Alert Timestamp:  [YYYY-MM-DD HH:MM UTC]
+
+---
+
+SECTION B — ALERT SUMMARY [REQUIRED]
+
+Alert Level:      [CRITICAL / WARNING / ADVISORY / ANOMALY]
+Alert Trigger:    [RUL THRESHOLD / ANOMALY SCORE / SENSOR THRESHOLD / COMPOUND]
+
+If RUL Alert:
+  Predicted RUL at Alert:   [XX cycles]
+  Risk Level:               [CRITICAL / WARNING / NORMAL]
+  RUL Trend (last 5 cycles): [e.g., 55 → 51 → 47 → 42 → 37 — declining 4.5 cycles/cycle]
+
+If Anomaly Alert:
+  Latest Anomaly Score:     [e.g., -0.18]
+  Anomaly Classification:   [SEVERE / MODERATE / MILD]
+  Total Anomalous Cycles:   [N cycles out of M total (X%)]
+  First Anomaly Detected:   [Cycle number]
+
+If Compound Alert (RUL + Anomaly):
+  [Complete both RUL and Anomaly subsections above]
+  Compound Severity:        [EMERGENCY GROUNDING required — see ALERT-001 Section 2.3]
+
+---
+
+SECTION C — SENSOR DATA SUMMARY [REQUIRED]
+
+Report the sensor values for the most recent cycle and flag any out-of-nominal readings.
+
+Cycle Number:     [Latest cycle]
+
+  sensor_2  (Fan Inlet Temp T2):          [value] °R     [NORMAL / HIGH / LOW]
+  sensor_3  (LPC Outlet Temp T24):        [value] °R     [NORMAL / HIGH / LOW]
+  sensor_4  (HPC Outlet Temp T30):        [value] °R     [NORMAL / HIGH / LOW]
+  sensor_5  (LPT Outlet Temp T50):        [value] °R     [NORMAL / HIGH / LOW]
+  sensor_6  (Fan Inlet Pressure P2):      [value] psia   [NORMAL / HIGH / LOW]
+  sensor_7  (Bypass Duct Pressure P15):   [value] psia   [NORMAL / HIGH / LOW]
+  sensor_8  (HPC Outlet Pressure P30):    [value] psia   [NORMAL / HIGH / LOW]
+  sensor_9  (Fan Speed Nf):               [value] rpm    [NORMAL / HIGH / LOW]
+  sensor_11 (Core Speed Nc):              [value] rpm    [NORMAL / HIGH / LOW]
+  sensor_12 (Engine Pressure Ratio):      [value]        [NORMAL / HIGH / LOW]
+  sensor_13 (HPC Static Pressure Ps30):  [value] psia   [NORMAL / HIGH / LOW]
+  sensor_14 (Fuel Flow Ratio phi):        [value] pps/psi [NORMAL / HIGH / LOW]
+  sensor_15 (Corrected Fan Speed NRf):    [value] rpm    [NORMAL / HIGH / LOW]
+  sensor_16 (Corrected Core Speed NRc):   [value] rpm    [NORMAL / HIGH / LOW]
+  sensor_17 (Bypass Ratio BPR):           [value]        [NORMAL / HIGH / LOW]
+  sensor_20 (Bleed Enthalpy htBleed):     [value]        [NORMAL / HIGH / LOW]
+  sensor_21 (Bleed Air Flow W31):         [value] lbm/s  [NORMAL / HIGH / LOW]
+
+Anomalous Sensors Identified:  [List sensors outside nominal envelope]
+Probable Sensor Group Affected: [Group A: Compressor / Group B: Turbine / Group C: Fan / Group D: Inlet]
+
+---
+
+SECTION D — ROOT CAUSE ASSESSMENT [REQUIRED]
+
+Probable Cause:
+  [Select primary cause category]
+  [ ] Gradual degradation — expected end-of-life behavior
+  [ ] Accelerated degradation — faster than predicted
+  [ ] Acute mechanical event — sudden change in one or more cycles
+  [ ] Sensor fault — anomaly likely due to measurement error
+  [ ] Unknown — further investigation required
+
+Evidence Supporting Probable Cause:
+  [Describe the sensor trends, anomaly score history, and RUL trend that support the above conclusion.
+   Reference specific cycle numbers and sensor values. Example:
+   "sensor_4 rose 23°R above 50-cycle mean between cycles 78–82, correlated with anomaly score
+   dropping from -0.04 to -0.19 over the same window. HPC correlation group (sensors 3, 4, 8, 11, 13)
+   all show simultaneous drift, consistent with HPC fouling rather than a sensor fault."]
+
+Contributing Factors [IF APPLICABLE]:
+  [ ] Recent operation in high-dust/high-particulate environment
+  [ ] Above-average bleed air extraction (W31 elevated — sensor_21)
+  [ ] Extended high-power operations
+  [ ] Deferred maintenance item outstanding
+  [ ] Prior unresolved anomaly from cycle [N]
+
+---
+
+SECTION E — ACTIONS TAKEN [REQUIRED]
+
+Immediate Actions:
+  [ ] Engine grounded (date/time: ____________)
+  [ ] MCC notified (date/time: ____________, notified: ____________)
+  [ ] Engineering support contacted (date/time: ____________)
+  [ ] Fleet Manager notified (date/time: ____________)   [IF APPLICABLE: compound/emergency alerts]
+  [ ] Sensor log archived for cycles [start] to [end]
+
+Inspection Actions [IF APPLICABLE — CRITICAL / SEVERE ANOMALY]:
+  Borescope inspection completed:   [ ] Yes  [ ] No   Date: ____________
+  Inspector ID: ____________
+  Inspection findings:
+    [Describe any physical findings: blade condition, tip clearance measurements,
+     seal condition, foreign object damage, oil debris, etc.]
+
+  NDT / Eddy-current completed:     [ ] Yes  [ ] No   Date: ____________
+  NDT findings:
+    [Describe crack indications, measurements, go/no-go determination]
+
+Parts Replaced [IF APPLICABLE]:
+  Part Number:    [P/N]
+  Description:    [e.g., HPC Stage 4 blade set]
+  Serial Number:  [S/N]
+  Work Order:     [WO-XXXXXXX]
+  Labor Hours:    [HH:MM]
+
+Engine Wash Performed:  [ ] Yes  [ ] No   Date: ____________
+  Post-wash RUL prediction: [XX cycles]  (run predict_rul after wash to update)
+
+---
+
+SECTION F — MAINTENANCE OUTCOME [REQUIRED at closure]
+
+Resolution:
+  [ ] Engine returned to service — unrestricted
+  [ ] Engine returned to service — restricted operations (specify: ____________)
+  [ ] Engine removed for shop visit
+  [ ] Engine scrapped / end-of-life disposition
+
+Cycle at Return to Service / Removal: [N]
+Actual RUL at Removal (if applicable): [N cycles]
+Post-Maintenance RUL Prediction:      [N cycles]   (run predict_rul after maintenance)
+Post-Maintenance Anomaly Score:       [value]       (run detect_anomalies after maintenance)
+
+---
+
+SECTION G — MODEL PERFORMANCE NOTE [IF APPLICABLE]
+
+If the actual RUL at removal differs from the predicted RUL by more than 25 cycles, complete this section to support model retraining:
+
+  Predicted RUL at time of alert:    [N cycles]
+  Actual RUL at removal:             [N cycles]
+  Discrepancy:                       [±N cycles]
+  Dataset group:                     [FD001 / FD002 / FD003 / FD004]
+  Suspected cause of discrepancy:    [Unusual operating profile / Sensor fault / Other: ___]
+  Submit to Engineering for model review: [ ] Yes  [ ] No
+
+---
+
+SECTION H — SIGN-OFF
+
+Prepared by:           _________________________ (Print name)
+Technician signature:  _________________________ Date: __________
+
+Reviewed by (Supervisor): _________________________ Date: __________
+Engineering review (P1 alerts): __________________ Date: __________
+
+MIS submission confirmed: [ ] Yes   MIS Reference Number: ____________
+
+---
+
+END OF TEMPLATE INCID-001
+
+NOTE: This template may be auto-populated by the IntelliOps Agent. When the agent generates a report,
+it uses the detect_anomalies, predict_rul, and query_database tools to fill in Sections B, C, and the
+model output fields. Human review and sign-off in Section H is always required before MIS submission.
